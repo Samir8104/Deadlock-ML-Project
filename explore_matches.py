@@ -2,12 +2,19 @@ import csv
 from bisect import bisect_right
 from collections import Counter
 from datetime import datetime
+from io import BytesIO
 from pathlib import Path
+from urllib.request import urlopen
 
 
 PROJECT = Path(__file__).resolve().parent
 MATCHES_CSV = PROJECT / "data" / "deadlock_matches.csv"
 FIGURES = PROJECT / "figures"
+ICON_CACHE = MATCHES_CSV.parent / "hero_minimap_icons"
+ICON_BASE_URL = (
+    "https://media.githubusercontent.com/media/0xThiagoAmaral/"
+    "deadlock-open-assets/main/images/deadlock/heroes_minimap/"
+)
 TEAM_NAMES = {0: "Hidden King", 1: "Archmother"}
 
 # Hero IDs in the September 2026 sample: https://deadlock.wiki/Heroes_by_release
@@ -90,7 +97,33 @@ def count_training_matches(matches):
     return heroes, wins
 
 
+def load_hero_icon(hero_id):
+    from PIL import Image
+
+    name = HERO_NAMES.get(hero_id)
+    if name is None:
+        return None
+    filename = "vampirebat" if hero_id == 63 else name.lower().replace("&", "and").replace(" ", "_")
+    cached = ICON_CACHE / f"{hero_id}.png"
+    try:
+        if cached.exists():
+            with Image.open(cached) as image:
+                return image.convert("RGBA")
+        with urlopen(f"{ICON_BASE_URL}{filename}.png", timeout=5) as response:
+            with Image.open(BytesIO(response.read())) as image:
+                icon = image.convert("RGBA")
+        icon.thumbnail((64, 64))
+        ICON_CACHE.mkdir(parents=True, exist_ok=True)
+        icon.save(cached)
+        return icon
+    except OSError:
+        print(f"Portrait unavailable for {name}.")
+        return None
+
+
 def plot_hero_picks(plt, heroes, match_count):
+    from matplotlib.offsetbox import AnnotationBbox, OffsetImage
+
     most_picked = sorted(heroes.items(), key=lambda entry: (-entry[1], entry[0]))[:12]
     labels = [
         HERO_NAMES.get(hero_id, f"Unknown hero (ID {hero_id})")
@@ -100,6 +133,17 @@ def plot_hero_picks(plt, heroes, match_count):
 
     fig, ax = plt.subplots(figsize=(8, 5.5), layout="constrained")
     bars = ax.barh(labels, counts, color="#20758a")
+    ax.tick_params(axis="y", pad=32, length=0)
+    for index, (hero_id, _) in enumerate(most_picked):
+        icon = load_hero_icon(hero_id)
+        if icon is None:
+            continue
+        portrait = OffsetImage(icon, zoom=22 / max(icon.size))
+        ax.add_artist(AnnotationBbox(
+            portrait, (0, index), xycoords=ax.get_yaxis_transform(),
+            xybox=(-5, 0), boxcoords="offset points", box_alignment=(1, 0.5),
+            frameon=False, annotation_clip=False,
+        ))
     ax.invert_yaxis()
     ax.set_title(f"Most picked heroes | {match_count:,} training matches", loc="left")
     ax.set_xlabel("Number of picks across both teams")
